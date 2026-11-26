@@ -5,8 +5,8 @@ Task routing for AI agents working on this repository. Keep it short and verify 
 ## Project shape
 
 ESP32-S3 Arduino/PlatformIO firmware for Decent HDS (Half Decent Scale) hardware.
-Default env `esp32s3_v8_1`; firmware version 6.1.3. No WiFi web UI or plugins yet
-(only ElegantOTA). Bluetooth is the Decent Scale BLE protocol plus vendor commands.
+Default env `esp32s3_v8_1`; firmware version 6.2.0. Includes Web UI, WiFi provisioning,
+JS plugins and ElegantOTA. Bluetooth is the Decent Scale BLE protocol plus vendor commands.
 
 ## Key files
 
@@ -36,6 +36,7 @@ Default env `esp32s3_v8_1`; firmware version 6.1.3. No WiFi web UI or plugins ye
 - Build/flash/serial/font tooling → `docs/AI_BUILD_NOTES.md`
 - Power-off, tare, mode-switch input rules → `docs/behavior-notes.md`
 - Web UI / HTTP / WebSocket / plugins / logo → `docs/webui-plan.md`, `docs/webui-plugins.md`, `include/webui.h`
+- Prioritized code improvements / known issues → `docs/ROADMAP.md`
 
 ## Invariants
 

@@ -458,40 +458,56 @@ float get_bat_voltage() {
 
 #endif  //CHECKBATTERY
 
-void checkBattery() {
-  // 充电判断需要及时响应 USB 插拔，电池电压每 500ms 刷新一次
-  // (原来只在主循环每 30 秒刷新，拔掉 USB 后图标会延迟很久才变化)
-  static unsigned long t_chargingSample = 0;
-  if (millis() - t_chargingSample > 500) {
-    updateBattery(BATTERY_PIN);
-    t_chargingSample = millis();
-  }
-  // Serial.print("Battery Voltage:");
-  // Serial.print(f_batteryVoltage);
-  float perc = map(f_batteryVoltage * 1000, showEmptyBatteryBelowVoltage * 1000, showFullBatteryAboveVoltage * 1000, 0, 100);  //map funtion doesn't take float as input.
-  if (isChargingNow()) {
-    b_is_charging = true;
+// Set the battery icon from the latest voltage sample. The charging icon is
+// independent of the 30 s level refresh so plug/unplug feedback stays prompt.
+void updateBatteryIconFromVoltage() {
+  if (b_is_charging) {
     c_battery = (char*)"6";  // Special icon for charging
-    // Serial.println("Battery is charging");
+    return;
+  }
+  float perc = map(f_batteryVoltage * 1000, showEmptyBatteryBelowVoltage * 1000,
+                   showFullBatteryAboveVoltage * 1000, 0, 100);
+  if (perc <= 5) {
+    c_battery = (char*)"0";  // 0% or very low battery
+  } else if (perc > 5 && perc <= 20) {
+    c_battery = (char*)"1";  // 6-20% battery
+  } else if (perc > 20 && perc <= 40) {
+    c_battery = (char*)"2";  // 21-40% battery
+  } else if (perc > 40 && perc <= 60) {
+    c_battery = (char*)"3";  // 41-60% battery
+  } else if (perc > 60 && perc <= 80) {
+    c_battery = (char*)"4";  // 61-80% battery
   } else {
-    b_is_charging = false;
-    //power_off_gyro(-1);  //restart gyro timer
-    // Serial.print("Battery is ");
-    // Serial.print(perc);
-    // Serial.println("\%");
-    if (perc <= 5) {
-      c_battery = (char*)"0";  // 0% or very low battery
-    } else if (perc > 5 && perc <= 20) {
-      c_battery = (char*)"1";  // 6-20% battery
-    } else if (perc > 20 && perc <= 40) {
-      c_battery = (char*)"2";  // 21-40% battery
-    } else if (perc > 40 && perc <= 60) {
-      c_battery = (char*)"3";  // 41-60% battery
-    } else if (perc > 60 && perc <= 80) {
-      c_battery = (char*)"4";  // 61-80% battery
-    } else if (perc > 80) {
-      c_battery = (char*)"5";  // 81-100% battery
+    c_battery = (char*)"5";  // 81-100% battery
+  }
+}
+
+void checkBattery() {
+  // USB/charging detection: once per second (V8.1 also needs a fresh battery
+  // voltage for its voltage fallback). Battery level icon: every 30 seconds.
+  static unsigned long t_chargingSample = 0;
+  static unsigned long t_iconUpdate = 0;
+  static bool b_haveSample = false;
+  const unsigned long now = millis();
+
+  if (!b_haveSample || now - t_chargingSample >= 1000) {
+    b_haveSample = true;
+    t_chargingSample = now;
+    updateBattery(BATTERY_PIN);
+    const bool charging = isChargingNow();
+    if (charging != b_is_charging) {
+      b_is_charging = charging;
+      // Plug/unplug feedback must not wait for the 30 s level refresh.
+      updateBatteryIconFromVoltage();
+      t_iconUpdate = now;
+    } else if (b_is_charging) {
+      c_battery = (char*)"6";
     }
+  }
+
+  if (!b_is_charging && (!t_iconUpdate || now - t_iconUpdate >= 30000)) {
+    updateBatteryIconFromVoltage();
+    t_iconUpdate = now;
   }
 }
 #endif

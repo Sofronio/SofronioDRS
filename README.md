@@ -35,7 +35,9 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes / 更新日志.
 - **Guided calibration** using openscale-style stability capture, range/sign validation and
   post-calibration verification; also calibration from a user-supplied actual weight over BLE/USB.
 - **Container weight** record, clear and automatic subtraction.
-- **Continuous drift compensation** (off / 0.05 / 0.075 / 0.1 / 0.2 g selectable).
+- **Continuous drift compensation** (off / 0.05 / 0.075 / 0.1 / 0.2 g selectable) — openscale
+  raw-reference filter, active in weighing and both extraction modes. Very slow pours can look
+  like drift; turn it off when that sensitivity is required.
 - **Selectable ADS1232 averaging** (1 / 2 / 4 samples) and 16-sample calibration capture.
 - **WiFi OTA** (ElegantOTA access point).
 - **BLE controls** — runtime BLE on/off, client heartbeat monitoring, physical-button behaviour
@@ -273,6 +275,7 @@ See [calibration.md](docs/calibration.md) for details.
 - [Calibration & container commands (BLE / USB)](docs/calibration.md) — **Chinese**
 - [Menu structure](docs/menu-structure.md) — **Chinese**
 - [Behaviour notes & regression checklist](docs/behavior-notes.md) — **Chinese**
+- [Code review roadmap](docs/ROADMAP.md) — P0/P1/P2 improvements, fixes and acceptance criteria — **Chinese**
 - [Device calibration backup](docs/device-calibration-backup.md) — **Chinese**
 - [Web UI plan / implementation notes](docs/webui-plan.md) — browser calibration/container/logo/plugins — **Chinese**
 - [Web UI plugins](docs/webui-plugins.md) — `ScaleWeb` API and example plugin — **Chinese**

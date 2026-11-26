@@ -115,6 +115,7 @@
 #include <EEPROM.h>
 #include "config.h"
 #include "parameter.h"
+#include "scale_drift.h"
 #include "power.h"
 #include "gyro.h"
 #include "display.h"
@@ -150,7 +151,7 @@ void updateAdaptiveTracking(float current_weight);
 void performTrackingAdjustment(float current_weight);
 bool verifyWeightStability(float current_weight);
 float applyTrackingCompensation(float raw_weight);
-float applyStableOutput(float current_value);
+float applyStableOutput(float current_value, float driftCorrectedWeight);
 void resetTracking();
 void resetStableOutput();
 void setStableOutputEnabled(bool enabled);
@@ -966,6 +967,9 @@ void buttonTare_LongPressed() {
 }
 
 void initExtration() {
+  resetDriftCompensation();
+  resetTracking();
+  resetStableOutput();
   stopWatch.reset();
   t_extraction_begin = 0;  //开始萃取打点
   //t_ for time stamp on:
@@ -1683,7 +1687,8 @@ void pourOverScale() {
   if (newDataReady) {
     f_weight_adc = scale.getData();
     newDataReady = 0;
-    circularBuffer[bufferIndex] = f_weight_adc;
+    updateDriftCompensation(f_weight_adc);
+    circularBuffer[bufferIndex] = f_weight_adc - f_driftCompensation;
     bufferIndex = (bufferIndex + 1) % windowLength;
 
     // calculate moving average
@@ -1754,13 +1759,18 @@ void pourOverScale() {
     t_ready_to_brew = millis();
     b_weight_quick_zero = false;
     t_tareStatus = millis();
+    resetDriftCompensation();
+    resetTracking();
+    resetStableOutput();
     b_pourStable = false;
     f_pourStableWeight = 0.0f;
     f_pourLastWeight = 0.0f;
     t_pourStableStart = 0;
   }
-  if (b_weight_quick_zero)
+  if (b_weight_quick_zero) {
     f_displayedValue = 0.0;
+    resetDriftCompensation();
+  }
   float ratio_temp = f_displayedValue / f_weight_dose;
   if (ratio_temp < 0)
     ratio_temp = 0.0;
@@ -1816,7 +1826,8 @@ void espressoScale() {
       f_weight_adc = scale.getData();
       newDataReady = 0;
       t_last_weight_adc = millis();
-      circularBuffer[bufferIndex] = f_weight_adc;
+      updateDriftCompensation(f_weight_adc);
+      circularBuffer[bufferIndex] = f_weight_adc - f_driftCompensation;
       bufferIndex = (bufferIndex + 1) % windowLength;
 
       // calculate moving average
@@ -1950,9 +1961,14 @@ void espressoScale() {
     b_ready_to_brew = true;
     b_weight_quick_zero = false;
     t_tareStatus = millis();
+    resetDriftCompensation();
+    resetTracking();
+    resetStableOutput();
   }
-  if (b_weight_quick_zero)
+  if (b_weight_quick_zero) {
     f_displayedValue = 0.0;
+    resetDriftCompensation();
+  }
 
   float ratio_temp = f_displayedValue / f_weight_dose;
   if (ratio_temp < 0)
@@ -2125,17 +2141,37 @@ float applyTrackingCompensation(float raw_weight) {
  * Apply stable output filtering
  * Returns the same value if change is below threshold
  */
-float applyStableOutput(float current_value) {
+float applyStableOutput(float current_value, float driftCorrectedWeight) {
   if (!b_stable_output_enabled) {
     return current_value;  // Bypass stable filtering if disabled
   }
 
-  float change = fabs(current_value - f_previous_stable_value);
+  const unsigned long now = millis();
+  if (fabsf(current_value - stableOutputCandidate) > SCALE_QUIET_THRESHOLD) {
+    stableOutputCandidate = current_value;
+    stableOutputCandidateInput = driftCorrectedWeight;
+    stableOutputCandidateSince = now;
+  }
+  float change = fabsf(current_value - f_previous_stable_value);
+  const float inputChange = fabsf(driftCorrectedWeight - stableOutputInput);
+  const float inputRoundoff =
+    (fabsf(driftCorrectedWeight) + fabsf(stableOutputInput)) * FLT_EPSILON;
+  const bool changed = change >= STABLE_OUTPUT_THRESHOLD ||
+                       inputChange + inputRoundoff >= STABLE_OUTPUT_THRESHOLD;
+  if (changed) {
+    stableOutputCandidate = current_value;
+    stableOutputCandidateInput = driftCorrectedWeight;
+    stableOutputCandidateSince = now;
+  }
+  const bool settledCorrection =
+    stableOutputSettling &&
+    now - stableOutputCandidateSince >= SCALE_SETTLING_INTERVAL_MS;
 
-  // If change is significant, update the stable value
-  if (change >= STABLE_OUTPUT_THRESHOLD) {
-    f_previous_stable_value = current_value;
-    t_last_stable_change = millis();
+  if (changed || settledCorrection) {
+    f_previous_stable_value = changed ? current_value : stableOutputCandidate;
+    stableOutputInput = changed ? driftCorrectedWeight : stableOutputCandidateInput;
+    stableOutputSettling = changed;
+    t_last_stable_change = now;
 
     // Debug output for significant changes
     if (b_weight_in_serial) {
@@ -2154,8 +2190,6 @@ float applyStableOutput(float current_value) {
 void pureScale() {
   static bool b_newDataReady = 0;
   static bool b_scaleStable = 0;
-  static int f_similar_diff_count = 0;
-  static float f_last_diff = 0.0;
   float f_weight_adc_raw = 0;
   if (scale.update()) b_newDataReady = true;
 
@@ -2164,54 +2198,15 @@ void pureScale() {
     f_current_raw_value = raw_weight;  // Store for status display
 
     // Continuous temperature drift detection and compensation
-    // 1. Calculate difference between current raw and displayed value
-    float current_diff = raw_weight - f_displayedValue - f_driftCompensation;
-    
-    // 2. If difference is small (0.01g-0.1g), accumulate to continuous compensation
-    if (fabs(current_diff) > 0.01 && fabs(current_diff) < f_maxDriftCompensation) {
-      // Check if continuous same direction change
-      if ((f_last_diff * current_diff) > 0) {  // Same direction
-        f_similar_diff_count++;
-        
-        // If continuous micro changes, increase continuous compensation
-        if (f_similar_diff_count >= 3) {
-          // Increase continuous compensation (slowly)
-          f_driftCompensation += current_diff * 0.3;  // Compensate 30% each time
-          
-          // Limit compensation range
-          if (fabs(f_driftCompensation) > 2.0) {
-            f_driftCompensation = (f_driftCompensation > 0) ? 2.0 : -2.0;
-          }
-          
-          if (b_weight_in_serial) {
-            Serial.print("TEMP-DRIFT-COMP: diff=");
-            Serial.print(current_diff, 4);
-            Serial.print("g, total_comp=");
-            Serial.print(f_driftCompensation, 4);
-            Serial.print("g, count=");
-            Serial.println(f_similar_diff_count);
-          }
-          
-          f_similar_diff_count = 2;  // Keep partial count for continued detection
-        }
-      } else {
-        // Direction changed, reset
-        f_similar_diff_count = 1;
-      }
-      
-      f_last_diff = current_diff;
-    } else {
-      // Difference too large or too small, reset detection（与openscale一致）
-      f_similar_diff_count = 0;
-      f_last_diff = 0.0;
-    }
-    
-    // 3. Apply continuous temperature compensation
+    // Uses openscale's raw-weight reference state machine (scale_drift.h).
+    updateDriftCompensation(raw_weight);
+
+    // Apply the current continuous temperature compensation
     float temperature_compensated = raw_weight - f_driftCompensation;
     
     // 4. Original processing pipeline
     float tracking_compensated = applyTrackingCompensation(temperature_compensated);
-    float stable_output = applyStableOutput(tracking_compensated);
+    float stable_output = applyStableOutput(tracking_compensated, temperature_compensated);
     
     if (stable_output >= -0.14 && stable_output <= 0.14) {
       f_displayedValue = 0.0;
@@ -2315,7 +2310,7 @@ void pureScale() {
     b_weight_quick_zero = false;
     resetTracking();
     resetStableOutput();
-    f_driftCompensation = 0.0;
+    resetDriftCompensation();
     f_displayedValue = 0.0;
     if (b_weight_in_serial) {
       Serial.println("TARE: Temperature drift compensation reset");
@@ -2324,7 +2319,7 @@ void pureScale() {
   //记录咖啡粉时，将重量固定为0
   if (b_weight_quick_zero) {
     f_displayedValue = 0.0;
-    f_driftCompensation = 0.0;
+    resetDriftCompensation();
     resetTracking();
     resetStableOutput();
   }
@@ -2374,6 +2369,11 @@ void resetTracking() {
  */
 void resetStableOutput() {
   f_previous_stable_value = 0.0;
+  stableOutputCandidate = 0.0f;
+  stableOutputCandidateInput = 0.0f;
+  stableOutputInput = 0.0f;
+  stableOutputCandidateSince = millis();
+  stableOutputSettling = false;
   t_last_stable_change = millis();
   if (b_weight_in_serial) {
     Serial.println("Stable output reset");
@@ -2655,7 +2655,7 @@ int applyWeightCalibration(float known_mass, float &measured, float &new_cal) {
 
   scale.setSamplesInUse(samples_before);
   //旧的漂移补偿/跟踪偏移基于旧系数，清零
-  f_driftCompensation = 0.0f;
+  resetDriftCompensation();
   resetTracking();
   resetStableOutput();
 
@@ -3210,10 +3210,6 @@ void loop() {
         //   checkBattery(); \
         // #endif
 
-  if (millis() - t_batteryRefresh > i_batteryRefreshTareInterval) {
-    updateBattery(BATTERY_PIN);
-    t_batteryRefresh = millis();
-  }
   checkBattery();
   if (b_menu) {
     showMenu();

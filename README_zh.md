@@ -24,7 +24,7 @@ REF5025 基准、2kg 称重传感器。默认 PlatformIO 环境为 **PCB v8.1**�
 - **两级分类菜单**:中英文运行时切换(EEPROM 保存)
 - **引导式校准**:稳定性捕获、范围/符号校验、校准后复核(openscale 逻辑)；也可通过实际重量校准
 - **容器重量**:记录、清除、自动扣除
-- **连续漂移补偿**:关闭 / 0.05 / 0.075 / 0.1 / 0.2g
+- **连续漂移补偿**:关闭 / 0.05 / 0.075 / 0.1 / 0.2g;采用 openscale 的原始重量参考算法，纯称重和两种萃取模式都生效。极慢注液可能被当作漂移，必要时关闭
 - **ADS1232 采样**:可选 1/2/4 采样平均，校准使用 16 采样
 - **WiFi OTA**(ElegantOTA)
 - **Web UI**:网页校准、容器、按钮操作、Logo 上传/下载/恢复、JS 插件
@@ -251,6 +251,7 @@ CH340，**115200**，命令以换行结尾:
 - [校准与容器命令(BLE / USB)](docs/calibration.md)
 - [菜单结构](docs/menu-structure.md)
 - [行为说明与回归清单](docs/behavior-notes.md)
+- [代码改进路线图](docs/ROADMAP.md) — P0/P1/P2 优先级、修复方向与验收标准
 - [Web UI 方案/实现](docs/webui-plan.md)
 - [Web UI 插件开发](docs/webui-plugins.md)
 - [设备校准参数备份](docs/device-calibration-backup.md)

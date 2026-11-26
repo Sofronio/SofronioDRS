@@ -8,6 +8,8 @@ void bleSetEnabled(bool enabled);
 void drawButtonBox();
 void resetTracking();
 void resetStableOutput();
+void setMaxDriftCompensation(float value);
+void resetDriftCompensation();
 
 //Web UI / WiFi（定义在 webui.h）
 void startHotspot();
@@ -297,9 +299,12 @@ void cycleDriftComp() {
   for (int i = 0; i < (int)getArraySize(values); i++) {
     if (fabsf(f_maxDriftCompensation - values[i]) < 0.0001f) index = i;
   }
-  f_maxDriftCompensation = values[(index + 1) % getArraySize(values)];
+  const float next = values[(index + 1) % getArraySize(values)];
+  f_maxDriftCompensation = next;
   EEPROM.put(i_addr_driftCompensation, f_maxDriftCompensation);
   EEPROM.commit();
+  // Reset drift/tracking/stable filters so the new limit starts from a clean state.
+  setMaxDriftCompensation(next);
   if (fabsf(f_maxDriftCompensation) < 0.0001f) {
     actionMessage = T("已关闭漂移补偿", "Drift compensation OFF");
     t_actionMessage = millis();
@@ -857,7 +862,7 @@ void calibrationSave(float previousCalibrationValue,
   scale.setCalFactor(f_calibration_value);
   EEPROM.put(i_addr_calibration_value, f_calibration_value);
   EEPROM.commit();
-  f_driftCompensation = 0.0f;
+  resetDriftCompensation();
   resetTracking();
   resetStableOutput();
   calibrationRecordDiagnostics(CAL_REJECT_NONE, f_calibration_value,

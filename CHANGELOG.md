@@ -3,6 +3,19 @@
 All notable changes to this firmware are documented in this file.
 本文件记录固件的重要变更。版本号与 `include/config.h` 中的 `FW:` 字段一致。
 
+## [Unreleased]
+
+### English
+
+- Drift compensation now uses the openscale raw-weight reference filter and applies to
+  pour-over and espresso extraction; tare, extraction entry and Drift setting changes reset it.
+- USB/charging state is checked every second; the battery level icon refreshes every 30 seconds.
+
+### 中文
+
+- 漂移补偿改用 openscale 的原始重量参考算法，并接入手冲/意式萃取；去皮、进入萃取、修改漂移档位时重置。
+- USB/充电状态每秒检测；电量图标每 30 秒刷新。
+
 ## [6.2.0] - 2026-11-09
 
 First automated GitHub Actions firmware release.

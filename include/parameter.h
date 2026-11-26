@@ -108,6 +108,28 @@ static float f_maxDriftCompensation = 0.05;  // Maximum micro-drift range for te
 // Values above this are considered as real weight changes, not drift
 //bool b_tempDisablePowerOff = true;
 
+// Stable output candidate tracking (ported from openscale drift settling fix)
+static float stableOutputCandidate = 0.0f;
+static float stableOutputCandidateInput = 0.0f;
+static float stableOutputInput = 0.0f;
+static unsigned long stableOutputCandidateSince = 0;
+static bool stableOutputSettling = false;
+
+// Drift compensation reference state (ported from openscale scale_drift.h)
+const unsigned long WEIGHT_BASE_INTERVAL_MS = 100;
+static const float SCALE_QUIET_THRESHOLD = 0.01f;
+static const unsigned long SCALE_SETTLING_INTERVAL_MS = 3 * WEIGHT_BASE_INTERVAL_MS;
+struct ScaleDriftState {
+  float referenceWeight;
+  float previousWeight;
+  float lastResidual;
+  unsigned long lastSample;
+  uint8_t quietSamples;
+  uint8_t similarSamples;
+  bool ready;
+};
+static ScaleDriftState scaleDriftState = {};
+
 bool b_weight_quick_zero = false;         //Tare后快速显示为0优化
 char c_weight[10];                          //咖啡重量显示
 char c_brew_ratio[10];                      //粉水比显示
