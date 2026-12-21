@@ -11,6 +11,39 @@ HX711_ADC scale(HX711_SDA, HX711_SCL);  //HX711 ADC init
 ADS1232_ADC scale(SCALE_DOUT, SCALE_SCLK, SCALE_PDWN);  //ADS1232 ADC init
 #endif
 
+//去皮封装：
+//HX711_ADC 库的 tareNoDelay()/tare() 要等 DATA_SET+1 次转换才计算零点
+//（DATA_SET = 库内 config.h 的 SAMPLES 16 + IGN_HIGH 1 + IGN_LOW 1 = 18，
+//与 setSamplesInUse() 无关；HX711 默认 10SPS，所以按键去皮要约 1.9s 才生效）。
+//零点就是当前的平滑原始值：用 getData() 反推后直接 setTareOffset() 立即生效，
+//完成标志改由固件维护，其余调用点逻辑不变。ADS1232 (S3) 仍走库自带实现。
+#ifdef HX711ADC
+bool b_hx711TareDone = false;
+inline void scaleTareNoDelay() {
+  long raw = scale.getTareOffset() + (long)lroundf(scale.getData() * scale.getCalFactor());
+  scale.setTareOffset(raw);
+  b_hx711TareDone = true;
+}
+inline bool scaleGetTareStatus() {
+  bool t = b_hx711TareDone;
+  b_hx711TareDone = false;
+  return t;
+}
+inline void scaleTare() {
+  scaleTareNoDelay();
+}
+#else
+inline void scaleTareNoDelay() {
+  scale.tareNoDelay();
+}
+inline bool scaleGetTareStatus() {
+  return scale.getTareStatus();
+}
+inline void scaleTare() {
+  scale.tare();
+}
+#endif
+
 #include <AceButton.h>
 #include <StopWatch.h>
 // #include <BluetoothSerial.h>

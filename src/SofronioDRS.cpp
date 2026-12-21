@@ -119,6 +119,7 @@
 #include "gyro.h"
 #include "display.h"
 #include "declare.h"
+#include "finger_detection.h"
 #include "wifi_ota.h"
 #include "espnow.h"
 #include "menu.h"
@@ -378,7 +379,7 @@ class MyCallbacks : public BLECharacteristicCallbacks {
           } else {
             Serial.println("Invalid checksum for tare operation.");
           }
-          scale.tareNoDelay();
+          scaleTareNoDelay();
         } else if (data[1] == 0x0A) {
           if (data[2] == 0x00) {
             Serial.println("LED off detected.");
@@ -557,6 +558,11 @@ void aceButtonHandleEvent(AceButton *button, uint8_t eventType, uint8_t buttonSt
           break;
         case BUTTON_TARE:
           buttonTare_Pressed();
+          // 手指检测：按下开始采样原始重量，松手后再等回弹并判定（见 finger_detection.h）
+          if (b_fingerDetectEnabled && !b_suppressTareRelease && !b_menu &&
+              !b_calibration && !b_set_container) {
+            fingerStartSampling(f_current_raw_value);
+          }
           break;
 #if defined(FOUR_BUTTON) || defined(FIVE_BUTTON)
         case BUTTON_PLUS:
@@ -605,7 +611,14 @@ void aceButtonHandleEvent(AceButton *button, uint8_t eventType, uint8_t buttonSt
     case AceButton::kEventReleased:
       switch (pin) {
         case BUTTON_TARE:
-          buttonTARE_Released();
+          if (b_fingerDetectEnabled && fingerSamplingActive() &&
+              !b_suppressTareRelease && !b_menu && !b_calibration &&
+              !b_show_about && !b_debug && !b_set_container) {
+            fingerOnReleased(f_current_raw_value);  // 松手后继续采样 500ms 等回弹
+          } else {
+            fingerReset();
+            buttonTARE_Released();
+          }
           break;
       }
       break;
@@ -748,7 +761,10 @@ void buttonTare_Pressed() {
         //不在计时中 时间归零
         //a tare on extracion mode.
         //timer not runing, zero the timer.
-        b_weight_quick_zero = true;
+        //手指检测开启时等判定通过后才真正去皮，这里不提前把显示压 0
+        //（否则判定不通过时 b_weight_quick_zero 没有机会被清除，显示会停在 0）。
+        if (!b_fingerDetectEnabled)
+          b_weight_quick_zero = true;
         if (!b_extraction)
           f_weight_dose = 0;
         stopWatch.reset();
@@ -1144,10 +1160,15 @@ void setup() {
 #endif
   print_wakeup_reason();
   Serial.println("GPIO_power_on_with = " + String(GPIO_power_on_with));
+#ifdef USB_DET
   Serial.print("Power pins: USB_DET=");
   Serial.print(digitalRead(USB_DET));
   Serial.print(" BATTERY_CHARGING=");
   Serial.println(digitalRead(BATTERY_CHARGING));
+#else
+  Serial.print("Power pins: BATTERY_CHARGING=");
+  Serial.println(digitalRead(BATTERY_CHARGING));
+#endif
   if (GPIO_power_on_with == BATTERY_CHARGING)
     b_is_charging = true;
   //开机按键选择BLE：左键 O/SET = 开，右键 []/TARE = 关；
@@ -1189,18 +1210,26 @@ void setup() {
   }
     // Release GPIO holds set by esp32_sleep() — all PWR_CTRL-domain pins were
   // latched LOW (or INPUT) to prevent back-feed through ESD diodes.
+#if defined(PWR_CTRL)
   gpio_hold_dis((gpio_num_t)PWR_CTRL);
+#endif
+#ifdef OLED_SDIN
   gpio_hold_dis((gpio_num_t)OLED_SDIN);
   gpio_hold_dis((gpio_num_t)OLED_SCLK);
   gpio_hold_dis((gpio_num_t)OLED_DC);
-  gpio_hold_dis((gpio_num_t)OLED_RST);
   gpio_hold_dis((gpio_num_t)OLED_CS);
+#endif
+  gpio_hold_dis((gpio_num_t)OLED_RST);
+#ifdef ADS1232ADC
   gpio_hold_dis((gpio_num_t)SCALE_SCLK);
   gpio_hold_dis((gpio_num_t)SCALE_PDWN);
   gpio_hold_dis((gpio_num_t)SCALE_DOUT);
+#endif
+#ifdef SCALE2_SCLK
   gpio_hold_dis((gpio_num_t)SCALE2_SCLK);
   gpio_hold_dis((gpio_num_t)SCALE2_PDWN);
   gpio_hold_dis((gpio_num_t)SCALE2_DOUT);
+#endif
   gpio_hold_dis((gpio_num_t)I2C_SCL);
   gpio_hold_dis((gpio_num_t)I2C_SDA);
 
@@ -1394,6 +1423,7 @@ if (GPIO_power_on_with != BATTERY_CHARGING) {
     EEPROM.commit();
   }
   b_containerSubtractEnabled = readBoolEEPROMWithValidation(i_addr_containerSubtract, true);
+  b_fingerDetectEnabled = readBoolEEPROMWithValidation(i_addr_fingerDetect, false);
   EEPROM.get(i_addr_samplesInUse, i_samplesInUse);
   if (i_samplesInUse != 1 && i_samplesInUse != 2 && i_samplesInUse != 4 && i_samplesInUse != 16) {
     i_samplesInUse = 1;
@@ -1633,13 +1663,18 @@ if (GPIO_power_on_with != BATTERY_CHARGING) {
   scale.setCalFactor(f_calibration_value);  //设置偏移量
   //set the calibration value
   //scale.setSamplesInUse(sample[i_sample]);  //设置灵敏度
+#ifdef HX711ADC
+  // HX711_ADC 的 setSamplesInUse() 用 lastSmoothedData 填充新窗口，而该值只有
+  // getData() 会刷新；先取一次，避免把窗口填成 0（采样数>1 时会影响开机去皮）。
+  scale.getData();
+#endif
   scale.setSamplesInUse(i_samplesInUse);  //设置灵敏度（菜单/EEPROM）
 
 #ifdef CHECKBATTERY
   f_up_battery = analogRead(BATTERY_LEVEL) * f_vref / (pow(2, ADC_BIT) - 1) * f_divider_factor;
   t_up_battery = millis();
 #endif  //CHECKBATTERY
-  scale.tareNoDelay();
+  scaleTareNoDelay();
   Serial.println("Setup complete...");
   // while (!b_ota)
   //   ;
@@ -1682,6 +1717,8 @@ void pourOverScale() {
   if (scale.update()) newDataReady = true;
   if (newDataReady) {
     f_weight_adc = scale.getData();
+    f_current_raw_value = f_weight_adc;
+    if (fingerUpdateSampling(f_weight_adc)) buttonTARE_Released();  // 手指检测判定通过后执行去皮
     newDataReady = 0;
     circularBuffer[bufferIndex] = f_weight_adc;
     bufferIndex = (bufferIndex + 1) % windowLength;
@@ -1747,7 +1784,7 @@ void pourOverScale() {
 
   //记录咖啡粉时，将重量固定为0
   //during the coffee ground input, set the reading to 0 to prevent from misreading
-  if (scale.getTareStatus()) {  //pourover
+  if (scaleGetTareStatus()) {  //pourover
     //完成清零
     //buzzer.beep(2, 50);
     b_ready_to_brew = true;
@@ -1814,6 +1851,8 @@ void espressoScale() {
   if (newDataReady) {
     if (millis() > t_last_weight_adc + i_serial_print_interval) {
       f_weight_adc = scale.getData();
+      f_current_raw_value = f_weight_adc;
+      if (fingerUpdateSampling(f_weight_adc)) buttonTARE_Released();  // 手指检测判定通过后执行去皮
       newDataReady = 0;
       t_last_weight_adc = millis();
       circularBuffer[bufferIndex] = f_weight_adc;
@@ -1889,7 +1928,7 @@ void espressoScale() {
               t_auto_tare = millis();                                     //自动清零计时打点
               if (f_displayedValue > 30 && b_minus_container == false) {  //大于30g说明放了杯子 3g是纸杯
                 //后面的判断避免手柄模式超过30g对放杯感应产生干扰
-                scale.tare();
+                scaleTare();
 #ifdef BUZZER
                 buzzer.beep(1, 100);
 #endif
@@ -1911,7 +1950,7 @@ void espressoScale() {
               }
               //时钟为零，负重量稳定后归零，时钟不变
               if (f_displayedValue < -0.5) {  //负重量状态
-                scale.tare();
+                scaleTare();
                 Serial.println("tare() 负归零后 进入准备冲煮状态 【下次】放了杯子后 清零并计时");
                 //负归零后 进入准备冲煮状态 【下次】放了杯子后 清零并计时
                 b_ready_to_brew = true;
@@ -1943,7 +1982,7 @@ void espressoScale() {
   }
 
   //记录咖啡粉时，将重量固定为0
-  if (scale.getTareStatus()) {  //espresso
+  if (scaleGetTareStatus()) {  //espresso
     b_minus_container = false;
     //buzzer.beep(2, 50);
     //Serial.println("beep2 espressoScale");
@@ -2162,6 +2201,7 @@ void pureScale() {
   if (b_newDataReady) {
     float raw_weight = scale.getData();
     f_current_raw_value = raw_weight;  // Store for status display
+    if (fingerUpdateSampling(raw_weight)) buttonTARE_Released();  // 手指检测判定通过后执行去皮
 
     // Continuous temperature drift detection and compensation
     // 1. Calculate difference between current raw and displayed value
@@ -2309,7 +2349,7 @@ void pureScale() {
     b_newDataReady = false;
   }
 
-  if (scale.getTareStatus()) {  //pure
+  if (scaleGetTareStatus()) {  //pure
     //buzzer.beep(2, 50);
     t_tareStatus = millis();
     b_weight_quick_zero = false;
@@ -2788,10 +2828,18 @@ void sendBleChargingStatus() {
   data[0] = modelByte;
   data[1] = 0xB2;
   data[2] = b_is_charging ? 1 : 0;
+#ifdef USB_DET
   data[3] = (uint8_t)digitalRead(USB_DET);
+#else
+  data[3] = 0;  // V0 无 USB_DET 引脚
+#endif
   data[4] = (uint8_t)digitalRead(BATTERY_CHARGING);
   memcpy(&data[5], &f_batteryVoltage, sizeof(float));
+#ifdef USB_DET
   float usbV = getUsbVoltage(USB_DET);
+#else
+  float usbV = 0.0f;
+#endif
   memcpy(&data[9], &usbV, sizeof(float));
   uint8_t checksum = 0;
   for (int i = 0; i < 13; i++) checksum ^= data[i];
@@ -2800,8 +2848,10 @@ void sendBleChargingStatus() {
   pReadCharacteristic->notify();
   Serial.print("Charging status: charging=");
   Serial.print(b_is_charging);
+#ifdef USB_DET
   Serial.print(" USB_DET=");
   Serial.print(digitalRead(USB_DET));
+#endif
   Serial.print(" BATTERY_CHARGING=");
   Serial.print(digitalRead(BATTERY_CHARGING));
   Serial.print(" batteryV=");
@@ -2951,18 +3001,31 @@ void serialCommand() {
       joinWiFi();
     }
 
+    if (inputString == "fd") {  //手指检测开关（调试用，同 菜单 称重→手指检测）
+      toggleFingerDetect();
+      Serial.print("Finger detect: ");
+      Serial.println(b_fingerDetectEnabled ? "ON" : "OFF");
+    }
+
     if (inputString == "chg") {  //打印充电/USB原始电平（开发/调试用）
       updateBattery(BATTERY_PIN);
+#ifdef USB_DET
       Serial.print("USB_DET=");
       Serial.print(digitalRead(USB_DET));
-      Serial.print("\tBATTERY_CHARGING=");
+      Serial.print("\t");
+#endif
+      Serial.print("BATTERY_CHARGING=");
       Serial.print(digitalRead(BATTERY_CHARGING));
       Serial.print("\tb_is_charging=");
       Serial.print(b_is_charging);
       Serial.print("\tbatteryV=");
       Serial.print(f_batteryVoltage);
+#ifdef USB_DET
       Serial.print("\tusbV=");
       Serial.println(getUsbVoltage(USB_DET));
+#else
+      Serial.println();
+#endif
     }
 
     if (inputString == "logodump") {  //导出当前Logo的XBM十六进制（开发/调试用）
@@ -3255,19 +3318,21 @@ void loop() {
       if (b_bootTare) {
         //tare after boot
         if (millis() - t_bootTare > i_bootTareDelay) {
-          scale.tareNoDelay();
+          scaleTareNoDelay();
           b_bootTare = false;
         }
       } else if (b_tareByButton) {
-        // Tare by button, ensure 500ms delay to avoid touch interference
-        if (millis() - t_tareByButton > i_tareDelay) {
-          scale.tareNoDelay();
+        // Tare by button: 手指检测开启时已在松手后等到回弹完成，立即去皮；
+        // 关闭时保持原来的固定延时(i_tareDelay)避开手部触碰干扰。
+        unsigned long tareDelay = b_fingerDetectEnabled ? 0 : (unsigned long)i_tareDelay;
+        if (millis() - t_tareByButton > tareDelay) {
+          scaleTareNoDelay();
           b_tareByButton = false;  // reset status
           Serial.println("Tare by button");
         }
       } else if (b_tareByBle) {
         // Tare by BLE, performed instantly without delay
-        scale.tareNoDelay();
+        scaleTareNoDelay();
         b_tareByBle = false;  // reset status
         Serial.println("Tare by BLE");
       }
