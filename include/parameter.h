@@ -186,6 +186,7 @@ bool b_bleResetPending = false; //收到0x1F重启命令，由主循环执行
 int i_language = 0;                     //0=中文, 1=English
 int i_samplesInUse = 1;                 //采样数 1/2/4/16（运行时+EEPROM保存）
 bool b_containerSubtractEnabled = true; //自动扣除容器重量总开关
+bool b_fingerDetectEnabled = false;     //手指检测（去皮键松手后等重量回弹再判断，菜单开关）
 
 //Web UI（菜单手动启动）
 bool b_webuiEnabled = false;
@@ -315,6 +316,7 @@ int i_addr_bleEnabled = i_addr_language + sizeof(i_language);                   
 int i_addr_containerSubtract = i_addr_bleEnabled + sizeof(b_ble_enabled);         //bool b_containerSubtractEnabled
 int i_addr_samplesInUse = i_addr_containerSubtract + sizeof(b_containerSubtractEnabled);  //int i_samplesInUse
 int i_addr_settingsVersion = i_addr_samplesInUse + sizeof(i_samplesInUse);        //int 设置版本标记
+int i_addr_fingerDetect = i_addr_settingsVersion + sizeof(i_addr_settingsVersion); //bool b_fingerDetectEnabled
 #define SETTINGS_VERSION 1
 
 

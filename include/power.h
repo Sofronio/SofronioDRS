@@ -184,7 +184,8 @@ void esp32_sleep() {
   // I2C is driven LOW to sink the external pull-up current safely instead
   // of letting it flow through unpowered-device ESD diodes.
 
-  // --- OLED (SPI) ---
+  // --- OLED (SPI，V7.x/V8.x；V0 为 I2C 屏，只有 OLED_RST) ---
+#ifdef OLED_SDIN
   pinMode(OLED_SDIN, OUTPUT);  digitalWrite(OLED_SDIN, LOW);
   pinMode(OLED_SCLK, OUTPUT);  digitalWrite(OLED_SCLK, LOW);
   pinMode(OLED_DC, OUTPUT);    digitalWrite(OLED_DC, LOW);
@@ -195,22 +196,27 @@ void esp32_sleep() {
   gpio_hold_en((gpio_num_t)OLED_DC);
   gpio_hold_en((gpio_num_t)OLED_RST);
   gpio_hold_en((gpio_num_t)OLED_CS);
+#endif
 
-  // --- ADS1232 primary ---
+  // --- ADS1232 primary (V0 用 HX711，不涉及) ---
+#ifdef ADS1232ADC
   pinMode(SCALE_SCLK, OUTPUT); digitalWrite(SCALE_SCLK, LOW);
   pinMode(SCALE_PDWN, OUTPUT); digitalWrite(SCALE_PDWN, LOW);  // power-down
   pinMode(SCALE_DOUT, INPUT);                                    // input from ADC
   gpio_hold_en((gpio_num_t)SCALE_SCLK);
   gpio_hold_en((gpio_num_t)SCALE_PDWN);
   gpio_hold_en((gpio_num_t)SCALE_DOUT);
+#endif
 
   // --- ADS1232 secondary (if present) ---
+#ifdef SCALE2_SCLK
   pinMode(SCALE2_SCLK, OUTPUT); digitalWrite(SCALE2_SCLK, LOW);
   pinMode(SCALE2_PDWN, OUTPUT); digitalWrite(SCALE2_PDWN, LOW);
   pinMode(SCALE2_DOUT, INPUT);
   gpio_hold_en((gpio_num_t)SCALE2_SCLK);
   gpio_hold_en((gpio_num_t)SCALE2_PDWN);
   gpio_hold_en((gpio_num_t)SCALE2_DOUT);
+#endif
 
   // --- I2C bus (ADS1115 + gyro) ---
   // Both sides of the bus are unpowered, but external pull-ups to 3.3V
@@ -225,8 +231,10 @@ void esp32_sleep() {
   digitalWrite(ACC_PWR_CTRL, LOW);
   gpio_hold_en((gpio_num_t)ACC_PWR_CTRL);
 #endif
+#if defined(PWR_CTRL)
   digitalWrite(PWR_CTRL, LOW);
   gpio_hold_en((gpio_num_t)PWR_CTRL);
+#endif
 
   // Global enable: apply all gpio_hold_en latches during deep sleep.
   gpio_deep_sleep_hold_en();
