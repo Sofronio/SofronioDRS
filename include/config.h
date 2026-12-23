@@ -142,6 +142,7 @@
 #define SCALE2_DOUT 47
 #define SCALE2_SCLK 48
 #define SCALE2_PDWN 9
+#define BUZZER SCALE2_SCLK  // ADS1232-2 SCLK used as buzzer pin on PCB v8.1
 #define ACC_PWR_CTRL 14
 #define BUTTON_SET 1  //33
 #define BUTTON_TARE 2
