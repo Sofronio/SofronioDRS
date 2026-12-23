@@ -568,7 +568,7 @@ void webuiProcessActions() {
 
   switch (action) {
     case WEB_TARE:
-      scale.tareNoDelay();
+      scaleTareNoDelay();
       break;
     case WEB_TIMER_START:
       stopWatch.start();

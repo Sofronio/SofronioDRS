@@ -72,6 +72,7 @@ void toggleTimeOnTop();
 void toggleLanguage();
 void toggleAutoSleep();
 void toggleQuickBoot();
+void toggleFingerDetect();
 
 // ---------- Menu definitions ----------
 Menu menuExit = { "退出", exitMenu, NULL, NULL };
@@ -86,6 +87,7 @@ Menu menuCalibrate = { "开始校准", calibrate, NULL, &menuScale };
 Menu menuDriftComp = { "漂移补偿", cycleDriftComp, NULL, &menuScale };
 Menu menuContainer = { "自动扣除设置", NULL, NULL, &menuScale };
 Menu menuSamples = { "采样数", cycleSamples, NULL, &menuScale };
+Menu menuFingerDetect = { "手指检测", toggleFingerDetect, NULL, &menuScale };
 
 Menu menuContainerBack = { "上一级", NULL, NULL, &menuContainer };
 Menu menuRecordContainer = { "记录容器重量", setContainerWeight, NULL, &menuContainer };
@@ -113,7 +115,7 @@ Menu menuQuickBoot = { "快速开机", toggleQuickBoot, NULL, &menuPower };
 Menu menuInfoBack = { "上一级", NULL, NULL, &menuInfo };
 Menu menuDeviceInfo = { "设备信息", showDeviceInfo, NULL, &menuInfo };
 
-Menu *scaleMenu[] = { &menuScaleBack, &menuCalibrate, &menuDriftComp, &menuContainer, &menuSamples };
+Menu *scaleMenu[] = { &menuScaleBack, &menuCalibrate, &menuDriftComp, &menuContainer, &menuSamples, &menuFingerDetect };
 Menu *containerMenu[] = { &menuContainerBack, &menuRecordContainer, &menuClearContainer, &menuAutoSubtract };
 Menu *connectionsMenu[] = { &menuConnectionsBack, &menuBle, &menuHeartbeat, &menuBleButtons, &menuHotspot, &menuJoinWiFi, &menuWiFiUpdate };
 Menu *displayMenu[] = { &menuDisplayBack, &menuBuzzer, &menuFlipScreen, &menuTimeOnTop, &menuLanguage };
@@ -150,6 +152,7 @@ const MenuNameText menuNameTexts[] = {
   { "清除容器", "Clear Container" },
   { "自动扣除", "Auto Subtract" },
   { "采样数", "Samples" },
+  { "手指检测", "Finger Detect" },
   { "蓝牙", "Bluetooth" },
   { "心跳检测", "Heartbeat" },
   { "BLE按键", "BLE Buttons" },
@@ -189,6 +192,10 @@ const char* menuItemLabel(Menu *item, char *buf, size_t len) {
   }
   if (item == &menuSamples) {
     snprintf(buf, len, T("采样:%d", "Samples: %d"), i_samplesInUse);
+    return buf;
+  }
+  if (item == &menuFingerDetect) {
+    snprintf(buf, len, T("手指检测:%s", "Finger: %s"), onOffText(b_fingerDetectEnabled));
     return buf;
   }
   if (item == &menuAutoSubtract) {
@@ -361,6 +368,14 @@ void toggleHeartbeat() {
                     b_requireHeartBeat ? "Heartbeat ON" : "Heartbeat OFF");
 }
 
+void toggleFingerDetect() {
+  b_fingerDetectEnabled = !b_fingerDetectEnabled;
+  menuSaveBool(i_addr_fingerDetect, b_fingerDetectEnabled);
+  fingerReset();
+  menuActionMessage(b_fingerDetectEnabled ? "手指检测已开启" : "手指检测已关闭",
+                    b_fingerDetectEnabled ? "Finger detect ON" : "Finger detect OFF");
+}
+
 void toggleBleButtons() {
   b_btnFuncWhileConnected = !b_btnFuncWhileConnected;
   menuSaveBool(i_addr_btnFuncWhileConnected, b_btnFuncWhileConnected);
@@ -511,10 +526,10 @@ void setContainerWeight() {
     switch (i_setContainerWeight) {
       case 0: {
         if (b_tareByButton && millis() - t_tareByButton > i_tareDelay) {
-          scale.tareNoDelay();
+          scaleTareNoDelay();
           b_tareByButton = false;
         }
-        scale.getTareStatus();
+        scaleGetTareStatus();
         static boolean newDataReady = 0;
         if (scale.update()) newDataReady = true;
         if (newDataReady) {
@@ -603,6 +618,10 @@ void calibrationResetLastDiagnostics() {
 
 void calibrationEnsureSampleWindow() {
   if (!b_calibrationSampleWindowActive) {
+#ifdef HX711ADC
+    // 刷新 lastSmoothedData，避免 setSamplesInUse 扩大窗口时用 0 填充数据集
+    scale.getData();
+#endif
     scale.setSamplesInUse(16);
     b_calibrationSampleWindowActive = true;
   }
@@ -621,7 +640,7 @@ void calibrationFinish(bool returnToMenu) {
   i_button_cal_status = 0;
   b_calibration = false;
   b_calibrationZeroCaptured = false;
-  scale.getTareStatus();
+  scaleGetTareStatus();
   calibrationRestoreSampleWindow();
   if (restoreMenu) {
     b_menu = true;
@@ -741,6 +760,7 @@ long calibrationRawSpread(long firstRaw, long secondRaw) {
   return spread < 0 ? -spread : spread;
 }
 
+#ifdef ADS1232ADC
 void calibrationStoreRawCapture(CalibrationRawCapture &capture,
                                 const ADS1232DebugInfo &firstInfo,
                                 const ADS1232DebugInfo &secondInfo,
@@ -836,6 +856,90 @@ bool calibrationCaptureRaw(CalibrationRawCapture &capture,
                     : unstableReason;
   return false;
 }
+#else  // HX711ADC
+// HX711_ADC 没有 getDebugInfo()：原始平滑值 = tareOffset + getData()*calFactor，
+// validSamples 用本次采集内收到的新转换次数代替。
+bool calibrationCaptureRaw(CalibrationRawCapture &capture,
+                           CalibrationRejectReason unstableReason,
+                           CalibrationRejectReason &failureReason) {
+  calibrationEnsureSampleWindow();
+  capture = CalibrationRawCapture();
+  unsigned long start = millis();
+  unsigned long lastUpdate = start;
+  float stabilityLimit = calibrationStabilityRawLimit(f_calibration_value);
+  int previousReadIndex = -1;
+  bool hasPrevious = false;
+  uint8_t stableReads = 0;
+  unsigned long stableStartedAt = 0;
+  long stableMin = 0;
+  long stableMax = 0;
+  long previousRaw = 0;
+  uint8_t conversions = 0;
+
+  while (millis() - start < CALIBRATION_CAPTURE_TIMEOUT_MS) {
+    if (scale.update()) {
+      lastUpdate = millis();
+      long raw = scale.getTareOffset() +
+                 (long)lroundf(scale.getData() * scale.getCalFactor());
+      if (conversions < 0xFF) conversions++;
+      if (scale.getSignalTimeoutFlag()) {
+        capture.signalTimeout = true;
+        failureReason = CAL_REJECT_ADC_TIMEOUT;
+        return false;
+      }
+      int readIndex = scale.getReadIndex();
+      if (conversions >= CALIBRATION_MIN_VALID_SAMPLES &&
+          readIndex != previousReadIndex) {
+        previousReadIndex = readIndex;
+        if (hasPrevious) {
+          long spread = calibrationRawSpread(previousRaw, raw);
+          capture.firstRaw = previousRaw;
+          capture.secondRaw = raw;
+          capture.spread = spread;
+          capture.raw = (previousRaw + raw) / 2;
+          capture.validSamples = conversions;
+          if ((float)spread <= stabilityLimit) {
+            if (stableReads == 0) {
+              stableStartedAt = millis();
+              stableMin = previousRaw;
+              stableMax = previousRaw;
+            }
+            if (raw < stableMin) stableMin = raw;
+            if (raw > stableMax) stableMax = raw;
+            stableReads++;
+          } else {
+            stableReads = 0;
+            stableStartedAt = 0;
+          }
+          long stableWindowSpread = stableMax - stableMin;
+          if (stableReads >= CALIBRATION_STABLE_READS_REQUIRED &&
+              millis() - stableStartedAt >= CALIBRATION_STABLE_HOLD_MS &&
+              (float)stableWindowSpread <= stabilityLimit) {
+            failureReason = CAL_REJECT_NONE;
+            return true;
+          }
+        } else {
+          capture.raw = raw;
+          capture.validSamples = conversions;
+          hasPrevious = true;
+        }
+        previousRaw = raw;
+      }
+    } else if (millis() - lastUpdate > 1500 || scale.getSignalTimeoutFlag()) {
+      capture.signalTimeout = true;
+      failureReason = CAL_REJECT_ADC_TIMEOUT;
+      return false;
+    }
+    delay(2);
+    yield();
+  }
+
+  failureReason = conversions < CALIBRATION_MIN_VALID_SAMPLES
+                    ? CAL_REJECT_INSUFFICIENT_SAMPLES
+                    : unstableReason;
+  return false;
+}
+#endif
 
 void calibrationFail(CalibrationRejectReason reason,
                      float previousFactor,
@@ -990,8 +1094,8 @@ void calibration(int input) {
                         &calibrationZeroCapture, nullptr, 0.0f);
         return;
       }
-      scale.tare();
-      scale.getTareStatus();
+      scaleTare();
+      scaleGetTareStatus();
       b_calibrationZeroCaptured = true;
       i_lastCalibrationZeroRaw = calibrationZeroCapture.raw;
       i_lastCalibrationLoadRaw = 0;
